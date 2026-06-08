@@ -3,6 +3,8 @@ import argparse
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from prompts import system_prompt
+from call_function import available_functions
 
 def main():
     # --- argparse setup ---
@@ -29,11 +31,25 @@ def main():
         types.Content(role="user", parts=[types.Part(text=args.user_prompt)])
     ]
 
-    # --- API call ---
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=messages
+    model_name = "gemini-2.5-flash"
+
+    config = types.GenerateContentConfig(
+        tools=[available_functions],
+        system_instruction=system_prompt,
+        temperature=0
     )
+
+    # --- API call ---
+    try:
+        response = client.models.generate_content(
+            model=model_name,
+            contents=messages,
+            config=config
+        )
+    except Exception as e:
+        print(f"Error: {e}")
+        return
+
     # --- usage metadata check ---
     usage = response.usage_metadata
     if usage is None:
@@ -45,8 +61,14 @@ def main():
         print(f"Prompt tokens: {usage.prompt_token_count}")
         print(f"Response tokens: {usage.candidates_token_count}")
 
-    # --- always print the model's response ---
-    print(response.text)
+    function_calls = response.function_calls
+
+    if function_calls:
+        for fc in function_calls:
+            print(f"Calling function: {fc.name}({fc.args})")
+    else:
+        print(response.text)
+
 
 
 if __name__ == "__main__":
