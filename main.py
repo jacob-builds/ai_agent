@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from prompts import system_prompt
-from call_function import available_functions
+from call_function import available_functions, call_function
 
 def main():
     # --- argparse setup ---
@@ -39,35 +39,78 @@ def main():
         temperature=0
     )
 
-    # --- API call ---
-    try:
-        response = client.models.generate_content(
-            model=model_name,
-            contents=messages,
-            config=config
-        )
-    except Exception as e:
-        print(f"Error: {e}")
+    function_results = []
+
+    for _ in range(20):
+
+        # --- API call ---
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=messages,
+                config=config
+            )
+        except Exception as e:
+            print(f"Error: {e}")
+            return
+
+         # --- Add model candidates to message history ---
+        if response.candidates:
+            for cand in response.candidates:
+                if cand.content:
+                    messages.append(cand.content)
+
+         # --- usage metadata check ---
+            usage = response.usage_metadata
+            if usage is None:
+                raise RuntimeError("No usage metadata returned — the API request may have failed.")
+
+        # --- verbose output ---
+        if args.verbose:
+            print(f"User prompt: {args.user_prompt}")
+            print(f"Prompt tokens: {usage.prompt_token_count}")
+            print(f"Response tokens: {usage.candidates_token_count}")
+
+        # --- Handle function calls ---
+        function_calls = response.function_calls
+
+        if function_calls:
+            function_results = []  # reset for this iteration
+            for fc in response.function_calls:
+                function_call_result = call_function(fc, verbose=args.verbose)
+
+                # Validate structure
+                if not function_call_result.parts:
+                    raise RuntimeError("Function call returned no parts")
+
+                fr = function_call_result.parts[0].function_response
+                if fr is None:
+                    raise RuntimeError("Function response missing")
+
+                if fr.response is None:
+                    raise RuntimeError("Function response had no data")
+
+                function_results.append(function_call_result.parts[0])
+
+                if args.verbose:
+                    print(f"-> {fr.response}")
+
+            # --- Add tool results to messages ---
+            messages.append(
+                types.Content(role="user", parts=function_results)
+            )
+
+            # Continue loop to let model react to tool results
+            continue
+
+        # --- No function calls: final answer ---
+        print("Final response:")
+        print(response.text)
         return
 
-    # --- usage metadata check ---
-    usage = response.usage_metadata
-    if usage is None:
-        raise RuntimeError("No usage metadata returned — the API request may have failed.")
-
-    # --- verbose output ---
-    if args.verbose:
-        print(f"User prompt: {args.user_prompt}")
-        print(f"Prompt tokens: {usage.prompt_token_count}")
-        print(f"Response tokens: {usage.candidates_token_count}")
-
-    function_calls = response.function_calls
-
-    if function_calls:
-        for fc in function_calls:
-            print(f"Calling function: {fc.name}({fc.args})")
-    else:
-        print(response.text)
+    # --- Loop ended without final answer ---
+    print("Error: maximum iterations reached without a final response")
+    exit(1)
 
 
 
